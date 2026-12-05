@@ -87,11 +87,6 @@ def _registered_pin_keypad(root):
     phone_visible = any(is_phone_number(label) for label in labels)
     account_visible = any(label in account_labels for label in labels)
     pin_label = any("bkash pin" in label or "বিকাশ পিন" in label for label in labels)
-    pin_hint = any(
-        cue in label for label in labels
-        for cue in ("enter bkash pin", "বিকাশ পিন নাম্বার দিন", "বিকাশ পিন নম্বর দিন")
-    )
-
     key_nodes = {}
     for node in nodes:
         if node.get("class") != "android.widget.Button":
@@ -103,8 +98,50 @@ def _registered_pin_keypad(root):
             key_nodes[label] = ((x1 + x2) // 2, (y1 + y2) // 2)
 
     pin_pad_visible = "0" in key_nodes and len(key_nodes) >= 8
-    verified = phone_visible and account_visible and pin_label and pin_hint and pin_pad_visible
+    verified = phone_visible and account_visible and pin_label and pin_pad_visible
     return verified, key_nodes
+
+
+def _login_button_tap_point(root):
+    """Find one enabled Login/Next target, including bKash's non-clickable label child."""
+    parents = {child: parent for parent in root.iter() for child in parent}
+    candidates = {}
+    for node in root.iter("node"):
+        if node.get("package") != "com.bKash.customerapp":
+            continue
+        label = " ".join((node.get("text") or node.get("content-desc") or "").casefold().split())
+        if label not in _LOGIN_BUTTON_LABELS or node.get("enabled", "false").casefold() != "true":
+            continue
+        bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+        if not bounds:
+            continue
+        x1, y1, x2, y2 = map(int, bounds.groups())
+        directly_clickable = node.get("clickable", "false").casefold() == "true"
+        ancestor = parents.get(node)
+        parent_clickable = False
+        while ancestor is not None:
+            if (
+                ancestor.get("package") == "com.bKash.customerapp"
+                and ancestor.get("clickable", "false").casefold() == "true"
+                and ancestor.get("enabled", "false").casefold() == "true"
+            ):
+                parent_bounds = re.fullmatch(
+                    r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", ancestor.get("bounds", "")
+                )
+                if parent_bounds:
+                    px1, py1, px2, py2 = map(int, parent_bounds.groups())
+                    parent_clickable = px1 <= x1 and py1 <= y1 and px2 >= x2 and py2 >= y2
+            if parent_clickable:
+                break
+            ancestor = parents.get(ancestor)
+        if not directly_clickable and not (
+            label == "login_proceed_button_next" and parent_clickable
+        ):
+            continue
+        candidates[(x1, y1, x2, y2)] = ((x1 + x2) // 2, (y1 + y2) // 2)
+    if len(candidates) != 1:
+        return None
+    return next(iter(candidates.values()))
 
 
 def launch_bkash(uid: int):
@@ -201,7 +238,10 @@ def input_login_pin(uid: int):
 
 
 _PIN_TAPPED_USERS = {}
-_LOGIN_BUTTON_LABELS = {"login", "log in", "sign in", "লগ ইন", "লগইন", "next", "পরবর্তী"}
+_LOGIN_BUTTON_LABELS = {
+    "login", "log in", "sign in", "লগ ইন", "লগইন", "next", "পরবর্তী",
+    "login_proceed_button_next",
+}
 
 
 @app.post("/login-tap/{uid}")
@@ -220,23 +260,10 @@ def login_tap(uid: int):
         if not verified:
             raise HTTPException(status_code=409, detail="Verified registered bKash login PIN page is not visible")
 
-        candidates = {}
-        for node in root.iter("node"):
-            if node.get("package") != "com.bKash.customerapp":
-                continue
-            if node.get("clickable", "false").casefold() != "true" or node.get("enabled", "false").casefold() != "true":
-                continue
-            label = " ".join((node.get("text") or node.get("content-desc") or "").casefold().split())
-            if label not in _LOGIN_BUTTON_LABELS:
-                continue
-            bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
-            if bounds:
-                x1, y1, x2, y2 = map(int, bounds.groups())
-                candidates[(x1, y1, x2, y2)] = ((x1 + x2) // 2, (y1 + y2) // 2)
-
-        if len(candidates) != 1:
+        tap_point = _login_button_tap_point(root)
+        if tap_point is None:
             raise HTTPException(status_code=409, detail="Could not uniquely identify an enabled Login button")
-        x, y = next(iter(candidates.values()))
+        x, y = tap_point
         result = _adb(["shell", "input", "tap", str(x), str(y)], timeout=ADB_TIMEOUT)
         if result.returncode != 0:
             raise HTTPException(status_code=502, detail="ADB failed while tapping the Login button")

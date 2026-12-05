@@ -155,10 +155,39 @@ def _login_button_tap_point(root):
     return next(iter(candidates.values()))
 
 
+def _screen_is_awake():
+    power = _adb(["shell", "dumpsys", "power"], timeout=ADB_TIMEOUT)
+    if power.returncode != 0:
+        raise HTTPException(status_code=502, detail="could not inspect Android screen power state")
+    output = power.stdout or ""
+    display = re.search(r"Display Power:\s*state=(ON|OFF|DOZE)\b", output, re.IGNORECASE)
+    if display:
+        return display.group(1).casefold() == "on"
+    wakefulness = re.search(r"\bmWakefulness\s*=\s*(Awake|Asleep|Dozing|Dreaming)\b", output, re.IGNORECASE)
+    if wakefulness:
+        return wakefulness.group(1).casefold() == "awake"
+    raise HTTPException(status_code=503, detail="could not determine whether the Android screen is awake")
+
+
+def _ensure_screen_awake():
+    """Wake the display if needed and fail closed if Android still reports it asleep."""
+    for attempt in range(3):
+        if _screen_is_awake():
+            return {"screen_awake": True, "screen_woken": attempt > 0}
+        result = _adb(["shell", "input", "keyevent", "KEYCODE_WAKEUP"], timeout=ADB_TIMEOUT)
+        if result.returncode != 0:
+            raise HTTPException(status_code=502, detail="ADB could not send the screen wake event")
+        time.sleep(0.75)
+    if _screen_is_awake():
+        return {"screen_awake": True, "screen_woken": True}
+    raise HTTPException(status_code=503, detail="Android screen remained asleep after wake attempts")
+
+
 def launch_bkash(uid: int):
     if uid < 0:
         raise HTTPException(status_code=422, detail="uid must be a non-negative integer")
     try:
+        screen = _ensure_screen_awake()
         proc = _adb(["shell", "am", "start", "--user", str(uid), "-n", BKASH_COMPONENT])
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=504, detail="adb command timed out")
@@ -174,7 +203,7 @@ def launch_bkash(uid: int):
     if failed:
         raise HTTPException(status_code=502, detail=combined or "adb am start failed")
 
-    return {"ok": True, "uid": uid, "component": BKASH_COMPONENT, "output": combined}
+    return {"ok": True, "uid": uid, "component": BKASH_COMPONENT, "output": combined, **screen}
 
 
 def detect_bkash_page(uid: int):
@@ -306,7 +335,8 @@ def _login_bkash_workflow(uid: int):
         )
 
     try:
-        launch_bkash(uid)
+        launch = launch_bkash(uid)
+        steps.append({"step": "screen_awake", "ok": launch["screen_awake"], "woke": launch["screen_woken"]})
         steps.append({"step": "launch", "ok": True})
 
         current_step = "wait_for_login_page"

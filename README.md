@@ -40,6 +40,8 @@ curl -X POST http://127.0.0.1:9980/login-bkash/10
 
 This launches bKash, waits for either the verified registered PIN page or an already signed-in Home page, enters the configured five-digit PIN only on the verified PIN page, taps the uniquely identified Next button, and waits for `Home-Page`. The detailed debug response includes step status and page names only. If bKash requests an OTP or shows another unexpected page, the flow stops without attempting that step.
 
+Every bKash launch checks Android's power state first. If the screen is asleep, the service sends a wake event and verifies the screen is awake before launching the app. Launch responses include `screen_awake` and `screen_woken`; the service does not unlock the phone.
+
 For the same flow with detailed, secret-free step results, use the debug endpoint instead:
 
 ```bash

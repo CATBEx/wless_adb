@@ -260,9 +260,12 @@ _LOGIN_BUTTON_LABELS = {
 
 @app.post("/login-tap/{uid}")
 def login_tap(uid: int):
-    """Tap Next only on the verified PIN page when its unique target is enabled."""
+    """Tap Next only after this process entered the PIN and verified the enabled target."""
     if uid < 0:
         raise HTTPException(status_code=422, detail="uid must be a non-negative integer")
+    entered_at = _PIN_TAPPED_USERS.get(uid)
+    if entered_at is None or time.monotonic() - entered_at > 120:
+        raise HTTPException(status_code=409, detail="Run input-login-pin for this profile immediately before login-tap")
     try:
         root = _read_bkash_hierarchy(uid)
         if root is None:

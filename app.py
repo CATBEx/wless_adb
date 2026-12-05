@@ -201,7 +201,7 @@ def input_login_pin(uid: int):
 
 
 _PIN_TAPPED_USERS = {}
-_LOGIN_BUTTON_LABELS = {"login", "log in", "sign in", "লগ ইন", "লগইন"}
+_LOGIN_BUTTON_LABELS = {"login", "log in", "sign in", "লগ ইন", "লগইন", "next", "পরবর্তী"}
 
 
 @app.post("/login-tap/{uid}")

@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import time
+from threading import Lock
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -238,6 +239,9 @@ def input_login_pin(uid: int):
 
 
 _PIN_TAPPED_USERS = {}
+_LOGIN_FLOW_LOCK = Lock()
+LOGIN_PAGE_TIMEOUT = float(os.environ.get("LOGIN_PAGE_TIMEOUT", "30"))
+LOGIN_RESULT_TIMEOUT = float(os.environ.get("LOGIN_RESULT_TIMEOUT", "45"))
 _LOGIN_BUTTON_LABELS = {
     "login", "log in", "sign in", "লগ ইন", "লগইন", "next", "পরবর্তী",
     "login_proceed_button_next",
@@ -275,6 +279,75 @@ def login_tap(uid: int):
         raise HTTPException(status_code=500, detail=f"adb not found at '{ADB_PATH}'")
 
 
+def _login_bkash_workflow(uid: int):
+    """Launch bKash, enter the local PIN on the verified screen, tap Next, and verify Home."""
+    if uid < 0:
+        raise HTTPException(status_code=422, detail="uid must be a non-negative integer")
+    if not _LOGIN_FLOW_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="A bKash login flow is already running")
+
+    steps = []
+    current_step = "launch"
+
+    def fail(status_code, message):
+        raise HTTPException(
+            status_code=status_code,
+            detail={"step": current_step, "message": message, "steps": steps},
+        )
+
+    try:
+        launch_bkash(uid)
+        steps.append({"step": "launch", "ok": True})
+
+        current_step = "wait_for_login_page"
+        deadline = time.monotonic() + LOGIN_PAGE_TIMEOUT
+        page = None
+        while time.monotonic() < deadline:
+            page = detect_bkash_page(uid).get("page")
+            if page in {"Login-Pin-Page", "Home-Page", "OTP-Page", "Landing-Page"}:
+                break
+            time.sleep(1)
+        steps.append({"step": "initial_page", "ok": page in {"Login-Pin-Page", "Home-Page"}, "page": page})
+
+        if page == "Home-Page":
+            return {"ok": True, "uid": uid, "page": page, "already_logged_in": True, "steps": steps}
+        if page != "Login-Pin-Page":
+            if page == "OTP-Page":
+                fail(409, "bKash requires an OTP step; no OTP automation was attempted")
+            if page == "Landing-Page":
+                fail(409, "bKash is on its landing page; expected the registered PIN page")
+            fail(504, f"Did not reach the registered PIN page before timeout; last page: {page}")
+
+        current_step = "input_pin"
+        pin_result = input_login_pin(uid)
+        steps.append({"step": "input_pin", "ok": True, "digits_tapped": pin_result["digits_tapped"]})
+
+        current_step = "tap_next"
+        tap_result = login_tap(uid)
+        steps.append({"step": "tap_next", "ok": True, "login_tap_sent": tap_result["login_tap_sent"]})
+
+        current_step = "wait_for_home_page"
+        deadline = time.monotonic() + LOGIN_RESULT_TIMEOUT
+        page = None
+        while time.monotonic() < deadline:
+            page = detect_bkash_page(uid).get("page")
+            if page in {"Home-Page", "OTP-Page", "Landing-Page"}:
+                break
+            time.sleep(1)
+        steps.append({"step": "final_page", "ok": page == "Home-Page", "page": page})
+        if page == "OTP-Page":
+            fail(409, "bKash requires an OTP step; no OTP automation was attempted")
+        if page != "Home-Page":
+            fail(504, f"Login did not reach Home-Page before timeout; last page: {page}")
+        return {"ok": True, "uid": uid, "page": page, "steps": steps}
+    except HTTPException as exc:
+        if isinstance(exc.detail, dict) and "steps" in exc.detail:
+            raise
+        fail(exc.status_code, str(exc.detail))
+    finally:
+        _LOGIN_FLOW_LOCK.release()
+
+
 @app.post("/run-bkash")
 def run_bkash(req: RunRequest):
     return launch_bkash(req.uid)
@@ -286,6 +359,12 @@ def login_bkash(req: RunRequest):
     result = launch_bkash(req.uid)
     result["message"] = "bKash opened; complete sign-in manually in the app if prompted"
     return result
+
+
+@app.post("/login-bkash/{uid}")
+def login_bkash_flow(uid: int):
+    """Run the guarded full bKash PIN login flow for one Android profile."""
+    return _login_bkash_workflow(uid)
 
 
 @app.get("/run-bkash/{uid}")

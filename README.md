@@ -32,7 +32,15 @@ uvicorn app:app --host 127.0.0.1 --port 9980
 
 ## Login UI flow
 
-Run these on the VPS in another shell:
+Run the complete guarded flow with one UID (the PIN is loaded from the VPS `.env`):
+
+```bash
+curl -X POST http://127.0.0.1:9980/login-bkash/10
+```
+
+This launches bKash, waits for either the verified registered PIN page or an already signed-in Home page, enters the configured five-digit PIN only on the verified PIN page, taps the uniquely identified Next button, and waits for `Home-Page`. The response includes step status and page names only. If bKash requests an OTP or shows another unexpected page, the flow stops without attempting that step.
+
+For manual step-by-step calls, run these on the VPS in another shell:
 
 ```bash
 curl http://127.0.0.1:9980/health
@@ -47,4 +55,4 @@ curl http://127.0.0.1:9980/detect-page/10
 
 The PIN input endpoint requires the registered PIN keypad to be visible for the requested Android user. It returns the number of digits tapped and `submitted: false`. The separate `login-tap` endpoint is allowed only for 120 seconds after PIN entry in the same service process, and taps only one uniquely identified, enabled Login button on the verified PIN page. It does not return the PIN. Check the resulting page with `detect-page`.
 
-Available pages include `/health`, `/run-bkash/{uid}`, `/detect-page/{uid}`, `POST /input-login-pin/{uid}`, and `POST /login-tap/{uid}`. Keep the API bound to loopback and access it from the VPS itself.
+Available routes include `/health`, `/run-bkash/{uid}`, `/detect-page/{uid}`, `POST /input-login-pin/{uid}`, `POST /login-tap/{uid}`, and `POST /login-bkash/{uid}`. Keep the API bound to loopback and access it from the VPS itself.

@@ -126,6 +126,10 @@ def _login_button_tap_point(root):
             continue
         x1, y1, x2, y2 = map(int, bounds.groups())
         directly_clickable = node.get("clickable", "false").casefold() == "true"
+        known_bkash_next = (
+            label == "login_proceed_button_next"
+            and node.get("class") == "android.widget.Button"
+        )
         ancestor = parents.get(node)
         parent_clickable = False
         while ancestor is not None:
@@ -143,9 +147,7 @@ def _login_button_tap_point(root):
             if parent_clickable:
                 break
             ancestor = parents.get(ancestor)
-        if not directly_clickable and not (
-            label == "login_proceed_button_next" and parent_clickable
-        ):
+        if not directly_clickable and not known_bkash_next and not parent_clickable:
             continue
         candidates[(x1, y1, x2, y2)] = ((x1 + x2) // 2, (y1 + y2) // 2)
     if len(candidates) != 1:

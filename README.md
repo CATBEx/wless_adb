@@ -48,7 +48,7 @@ curl -X POST http://127.0.0.1:9980/debug/bkash-login/10
 
 Use either endpoint for a run. If a recent run entered the PIN but failed before the Next tap, the debug flow reuses that in-memory state for up to 120 seconds rather than entering the PIN again.
 
-If a response fails at `tap_next` after `input_pin` succeeded, the PIN digits have already been entered. While the same service process is still running, retry only `POST /login-tap/{uid}`; do not rerun the full flow, which would enter the PIN again.
+If a response fails at `tap_next` after `input_pin` succeeded, the PIN digits have already been entered. Retry only `POST /login-tap/{uid}`; do not rerun the full flow, which would enter the PIN again. The tap endpoint verifies the registered PIN page and requires the unique Next target to be enabled. bKash enables that target only after all five PIN digits are entered, so this recovery also works after a service restart clears in-memory state.
 
 For manual step-by-step calls, run these on the VPS in another shell:
 
@@ -63,6 +63,6 @@ sleep 2
 curl http://127.0.0.1:9980/detect-page/10
 ```
 
-The PIN input endpoint requires the registered PIN keypad to be visible for the requested Android user. It returns the number of digits tapped and `submitted: false`. The separate `login-tap` endpoint is allowed only for 120 seconds after PIN entry in the same service process, and taps only one uniquely identified, enabled Login button on the verified PIN page. It does not return the PIN. Check the resulting page with `detect-page`.
+The PIN input endpoint requires the registered PIN keypad to be visible for the requested Android user. It returns the number of digits tapped and `submitted: false`. The separate `login-tap` endpoint taps only one uniquely identified, enabled Next target on the verified PIN page. It does not return the PIN. Check the resulting page with `detect-page`.
 
 Available routes include `/health`, `/run-bkash/{uid}`, `/detect-page/{uid}`, `POST /input-login-pin/{uid}`, `POST /login-tap/{uid}`, `POST /login-bkash/{uid}`, and `POST /debug/bkash-login/{uid}`. Keep the API bound to loopback and access it from the VPS itself.

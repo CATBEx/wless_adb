@@ -51,8 +51,15 @@ def _read_bkash_hierarchy(uid: int):
     if not active or int(active.group(1)) != uid:
         return None
     try:
-        dumped = _adb(["shell", "uiautomator", "dump", UI_DUMP_PATH], timeout=ADB_TIMEOUT)
-        if dumped.returncode != 0 or "dumped to" not in (dumped.stdout or "").lower():
+        dumped = None
+        for attempt in range(3):
+            dumped = _adb(["shell", "uiautomator", "dump", UI_DUMP_PATH], timeout=ADB_TIMEOUT)
+            dump_message = (dumped.stdout or "") + "\n" + (dumped.stderr or "")
+            if dumped.returncode == 0 and "dumped to" in dump_message.lower():
+                break
+            if attempt < 2:
+                time.sleep(0.5 * (attempt + 1))
+        else:
             raise HTTPException(status_code=502, detail="Android UI hierarchy dump failed")
         read = _adb(["shell", "cat", UI_DUMP_PATH], timeout=ADB_TIMEOUT)
         if read.returncode != 0:

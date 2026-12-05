@@ -40,6 +40,8 @@ curl -X POST http://127.0.0.1:9980/login-bkash/10
 
 This launches bKash, waits for either the verified registered PIN page or an already signed-in Home page, enters the configured five-digit PIN only on the verified PIN page, taps the uniquely identified Next button, and waits for `Home-Page`. The response includes step status and page names only. If bKash requests an OTP or shows another unexpected page, the flow stops without attempting that step.
 
+If a response fails at `tap_next` after `input_pin` succeeded, the PIN digits have already been entered. While the same service process is still running, retry only `POST /login-tap/{uid}`; do not rerun the full flow, which would enter the PIN again.
+
 For manual step-by-step calls, run these on the VPS in another shell:
 
 ```bash

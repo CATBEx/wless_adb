@@ -52,13 +52,14 @@ def _read_bkash_hierarchy(uid: int):
         return None
     try:
         dumped = None
-        for attempt in range(3):
+        retry_delays = (0.5, 1.0, 1.5, 2.0)
+        for attempt in range(len(retry_delays) + 1):
             dumped = _adb(["shell", "uiautomator", "dump", UI_DUMP_PATH], timeout=ADB_TIMEOUT)
             dump_message = (dumped.stdout or "") + "\n" + (dumped.stderr or "")
             if dumped.returncode == 0 and "dumped to" in dump_message.lower():
                 break
-            if attempt < 2:
-                time.sleep(0.5 * (attempt + 1))
+            if attempt < len(retry_delays):
+                time.sleep(retry_delays[attempt])
         else:
             raise HTTPException(status_code=502, detail="Android UI hierarchy dump failed")
         read = _adb(["shell", "cat", UI_DUMP_PATH], timeout=ADB_TIMEOUT)
@@ -333,6 +334,7 @@ def _login_bkash_workflow(uid: int):
         else:
             pin_result = input_login_pin(uid)
             steps.append({"step": "input_pin", "ok": True, "digits_tapped": pin_result["digits_tapped"]})
+            time.sleep(1.5)
 
         current_step = "tap_next"
         tap_result = login_tap(uid)

@@ -4,15 +4,23 @@ Receives a uid and launches bKash for that Android user profile over ADB.
 Binds to 127.0.0.1:9980 (same-machine only).
 """
 import os
+import re
 import subprocess
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).with_name(".env"), override=False)
 
 ADB_PATH = os.environ.get("ADB_PATH", "adb")
 ADB_DEVICE_SERIAL = os.environ.get("ADB_DEVICE_SERIAL", "100.111.183.96:5555")
 BKASH_COMPONENT = os.environ.get("BKASH_COMPONENT", "com.bKash.customerapp/.MainActivity")
 ADB_TIMEOUT = int(os.environ.get("ADB_TIMEOUT", "20"))
+UI_DUMP_PATH = "/data/local/tmp/wless-adb-window.xml"
 
 app = FastAPI(title="bKash Launcher", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -24,6 +32,79 @@ class RunRequest(BaseModel):
 def _adb(args, timeout=ADB_TIMEOUT):
     cmd = [ADB_PATH, "-s", ADB_DEVICE_SERIAL] + args
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def _foreground_bkash_user():
+    proc = _adb(["shell", "dumpsys", "activity", "activities"])
+    if proc.returncode != 0:
+        raise HTTPException(status_code=502, detail="could not inspect foreground activity")
+    return re.search(
+        r"(?:topResumedActivity|mResumedActivity)\s*[:=].*?ActivityRecord\{[^}]*\bu(\d+)\s+com\.bKash\.customerapp/",
+        proc.stdout or "",
+    )
+
+
+def _read_bkash_hierarchy(uid: int):
+    """Return the current user's bKash accessibility tree, removing the device copy."""
+    active = _foreground_bkash_user()
+    if not active or int(active.group(1)) != uid:
+        return None
+    try:
+        dumped = _adb(["shell", "uiautomator", "dump", UI_DUMP_PATH], timeout=ADB_TIMEOUT)
+        if dumped.returncode != 0 or "dumped to" not in (dumped.stdout or "").lower():
+            raise HTTPException(status_code=502, detail="Android UI hierarchy dump failed")
+        read = _adb(["shell", "cat", UI_DUMP_PATH], timeout=ADB_TIMEOUT)
+        if read.returncode != 0:
+            raise HTTPException(status_code=502, detail="could not read Android UI hierarchy")
+        try:
+            root = ET.fromstring(read.stdout or "")
+        except ET.ParseError:
+            raise HTTPException(status_code=502, detail="Android returned an invalid UI hierarchy")
+        first_node = root.find("node")
+        if first_node is None or first_node.get("package") != "com.bKash.customerapp":
+            return None
+        return root
+    finally:
+        _adb(["shell", "rm", "-f", UI_DUMP_PATH], timeout=5)
+
+
+def _registered_pin_keypad(root):
+    """Use the tested controller's visible-label checks; never read PIN field contents."""
+    nodes = list(root.iter())
+    labels = [
+        " ".join((node.get("text") or "", node.get("content-desc") or "")).strip().casefold()
+        for node in nodes
+    ]
+    digit_map = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+
+    def is_phone_number(label):
+        digits = re.sub(r"\D", "", label.translate(digit_map))
+        if len(digits) == 13 and digits.startswith("880"):
+            digits = digits[2:]
+        return len(digits) == 11 and digits.startswith("01") and digits[2] in "3456789"
+
+    account_labels = {"account number", "একাউন্ট নাম্বার", "একাউন্ট নম্বর", "অ্যাকাউন্ট নম্বর"}
+    phone_visible = any(is_phone_number(label) for label in labels)
+    account_visible = any(label in account_labels for label in labels)
+    pin_label = any("bkash pin" in label or "বিকাশ পিন" in label for label in labels)
+    pin_hint = any(
+        cue in label for label in labels
+        for cue in ("enter bkash pin", "বিকাশ পিন নাম্বার দিন", "বিকাশ পিন নম্বর দিন")
+    )
+
+    key_nodes = {}
+    for node in nodes:
+        if node.get("class") != "android.widget.Button":
+            continue
+        label = (node.get("content-desc") or node.get("text") or "").strip().translate(digit_map)
+        bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+        if label in "0123456789" and len(label) == 1 and bounds:
+            x1, y1, x2, y2 = map(int, bounds.groups())
+            key_nodes[label] = ((x1 + x2) // 2, (y1 + y2) // 2)
+
+    pin_pad_visible = "0" in key_nodes and len(key_nodes) >= 8
+    verified = phone_visible and account_visible and pin_label and pin_hint and pin_pad_visible
+    return verified, key_nodes
 
 
 def launch_bkash(uid: int):
@@ -48,14 +129,106 @@ def launch_bkash(uid: int):
     return {"ok": True, "uid": uid, "component": BKASH_COMPONENT, "output": combined}
 
 
+def detect_bkash_page(uid: int):
+    """Classify the visible bKash page from accessibility labels only.
+
+    The hierarchy is held in memory by this service and removed from the phone
+    after reading. Editable fields and their contents are excluded from signals.
+    """
+    if uid < 0:
+        raise HTTPException(status_code=422, detail="uid must be a non-negative integer")
+
+    try:
+        root = _read_bkash_hierarchy(uid)
+        if root is None:
+            return {"ok": True, "uid": uid, "page": "bKash-not-foreground"}
+        verified, _ = _registered_pin_keypad(root)
+        if verified:
+            return {"ok": True, "uid": uid, "page": "Login-Pin-Page", "registered_pin_keypad": True}
+
+        labels = " ".join(
+            (node.get("text") or "") + " " + (node.get("content-desc") or "")
+            for node in root.iter()
+            if node.get("class") != "android.widget.EditText"
+        ).casefold()
+        if any(cue in labels for cue in ("verification code", "resend code", "otp", "যাচাই করুন", "ভেরিফিকেশন কোড")):
+            page = "OTP-Page"
+        elif any(cue in labels for cue in ("home", "send money", "cash out", "হোম", "সেন্ড মানি")):
+            page = "Home-Page"
+        elif "log in / registration" in labels or "লগ ইন / রেজিস্ট্রেশন" in labels:
+            page = "Landing-Page"
+        else:
+            page = "bKash-Other-Page"
+        return {"ok": True, "uid": uid, "page": page}
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="adb UI inspection timed out")
+    except FileNotFoundError:
+        raise HTTPException(status_code=500, detail=f"adb not found at '{ADB_PATH}'")
+
+
+@app.post("/input-login-pin/{uid}")
+def input_login_pin(uid: int):
+    """Tap the locally configured PIN only on the verified registered bKash PIN page.
+
+    The endpoint never submits the PIN and never returns or logs its value.
+    """
+    if uid < 0:
+        raise HTTPException(status_code=422, detail="uid must be a non-negative integer")
+    pin = os.environ.get("BKASH_PIN", "")
+    if not re.fullmatch(r"[0-9]{5}", pin):
+        raise HTTPException(status_code=503, detail="BKASH_PIN must be set to exactly 5 digits in the local .env file")
+    try:
+        root = _read_bkash_hierarchy(uid)
+        if root is None:
+            raise HTTPException(status_code=409, detail="bKash must be foreground for the requested Android profile")
+        verified, key_nodes = _registered_pin_keypad(root)
+        if not verified:
+            raise HTTPException(status_code=409, detail="Verified registered bKash login PIN page is not visible")
+        if not set(pin).issubset(key_nodes):
+            raise HTTPException(status_code=409, detail="Could not locate every PIN digit on the verified keypad")
+        for digit in pin:
+            x, y = key_nodes[digit]
+            result = _adb(["shell", "input", "tap", str(x), str(y)], timeout=ADB_TIMEOUT)
+            if result.returncode != 0:
+                raise HTTPException(status_code=502, detail="ADB failed while tapping the verified PIN keypad")
+            time.sleep(0.15)
+        return {"ok": True, "uid": uid, "page": "Login-Pin-Page", "digits_tapped": 5, "submitted": False}
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="ADB PIN keypad action timed out")
+    except FileNotFoundError:
+        raise HTTPException(status_code=500, detail=f"adb not found at '{ADB_PATH}'")
+
+
 @app.post("/run-bkash")
 def run_bkash(req: RunRequest):
     return launch_bkash(req.uid)
 
 
+@app.post("/login-bkash")
+def login_bkash(req: RunRequest):
+    """Open bKash for the selected Android profile before page detection."""
+    result = launch_bkash(req.uid)
+    result["message"] = "bKash opened; complete sign-in manually in the app if prompted"
+    return result
+
+
 @app.get("/run-bkash/{uid}")
 def run_bkash_get(uid: int):
     return launch_bkash(uid)
+
+
+@app.get("/login-bkash/{uid}")
+def login_bkash_get(uid: int):
+    """Open bKash for a profile before page detection."""
+    result = launch_bkash(uid)
+    result["message"] = "bKash opened; complete sign-in manually in the app if prompted"
+    return result
+
+
+@app.get("/detect-page/{uid}")
+def detect_page(uid: int):
+    """Return a safe page classification; never return screenshot or field contents."""
+    return detect_bkash_page(uid)
 
 
 @app.get("/health")

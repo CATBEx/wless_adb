@@ -40,8 +40,11 @@ curl http://127.0.0.1:9980/run-bkash/10
 sleep 2
 curl http://127.0.0.1:9980/detect-page/10
 curl -X POST http://127.0.0.1:9980/input-login-pin/10
+curl -X POST http://127.0.0.1:9980/login-tap/10
+sleep 2
+curl http://127.0.0.1:9980/detect-page/10
 ```
 
-The PIN input endpoint requires the registered PIN keypad to be visible for the requested Android user. It returns the number of digits tapped and `submitted: false`; confirm the login manually in bKash. The service returns only page labels and never returns the PIN.
+The PIN input endpoint requires the registered PIN keypad to be visible for the requested Android user. It returns the number of digits tapped and `submitted: false`. The separate `login-tap` endpoint is allowed only for 120 seconds after PIN entry in the same service process, and taps only one uniquely identified, enabled Login button on the verified PIN page. It does not return the PIN. Check the resulting page with `detect-page`.
 
-Available pages include `/health`, `/run-bkash/{uid}`, `/detect-page/{uid}`, and `POST /input-login-pin/{uid}`. Keep the API bound to loopback and access it from the VPS itself.
+Available pages include `/health`, `/run-bkash/{uid}`, `/detect-page/{uid}`, `POST /input-login-pin/{uid}`, and `POST /login-tap/{uid}`. Keep the API bound to loopback and access it from the VPS itself.

@@ -192,9 +192,58 @@ def input_login_pin(uid: int):
             if result.returncode != 0:
                 raise HTTPException(status_code=502, detail="ADB failed while tapping the verified PIN keypad")
             time.sleep(0.15)
+        _PIN_TAPPED_USERS[uid] = time.monotonic()
         return {"ok": True, "uid": uid, "page": "Login-Pin-Page", "digits_tapped": 5, "submitted": False}
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=504, detail="ADB PIN keypad action timed out")
+    except FileNotFoundError:
+        raise HTTPException(status_code=500, detail=f"adb not found at '{ADB_PATH}'")
+
+
+_PIN_TAPPED_USERS = {}
+_LOGIN_BUTTON_LABELS = {"login", "log in", "sign in", "লগ ইন", "লগইন"}
+
+
+@app.post("/login-tap/{uid}")
+def login_tap(uid: int):
+    """Tap a uniquely identified Login button after this process entered the PIN digits."""
+    if uid < 0:
+        raise HTTPException(status_code=422, detail="uid must be a non-negative integer")
+    entered_at = _PIN_TAPPED_USERS.get(uid)
+    if entered_at is None or time.monotonic() - entered_at > 120:
+        raise HTTPException(status_code=409, detail="Run input-login-pin for this profile immediately before login-tap")
+    try:
+        root = _read_bkash_hierarchy(uid)
+        if root is None:
+            raise HTTPException(status_code=409, detail="bKash must be foreground for the requested Android profile")
+        verified, _ = _registered_pin_keypad(root)
+        if not verified:
+            raise HTTPException(status_code=409, detail="Verified registered bKash login PIN page is not visible")
+
+        candidates = {}
+        for node in root.iter("node"):
+            if node.get("package") != "com.bKash.customerapp":
+                continue
+            if node.get("clickable", "false").casefold() != "true" or node.get("enabled", "false").casefold() != "true":
+                continue
+            label = " ".join((node.get("text") or node.get("content-desc") or "").casefold().split())
+            if label not in _LOGIN_BUTTON_LABELS:
+                continue
+            bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+            if bounds:
+                x1, y1, x2, y2 = map(int, bounds.groups())
+                candidates[(x1, y1, x2, y2)] = ((x1 + x2) // 2, (y1 + y2) // 2)
+
+        if len(candidates) != 1:
+            raise HTTPException(status_code=409, detail="Could not uniquely identify an enabled Login button")
+        x, y = next(iter(candidates.values()))
+        result = _adb(["shell", "input", "tap", str(x), str(y)], timeout=ADB_TIMEOUT)
+        if result.returncode != 0:
+            raise HTTPException(status_code=502, detail="ADB failed while tapping the Login button")
+        _PIN_TAPPED_USERS.pop(uid, None)
+        return {"ok": True, "uid": uid, "login_tap_sent": True, "login_verified": False}
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="ADB login-button action timed out")
     except FileNotFoundError:
         raise HTTPException(status_code=500, detail=f"adb not found at '{ADB_PATH}'")
 

@@ -326,8 +326,13 @@ def _login_bkash_workflow(uid: int):
             fail(504, f"Did not reach the registered PIN page before timeout; last page: {page}")
 
         current_step = "input_pin"
-        pin_result = input_login_pin(uid)
-        steps.append({"step": "input_pin", "ok": True, "digits_tapped": pin_result["digits_tapped"]})
+        entered_at = _PIN_TAPPED_USERS.get(uid)
+        pin_already_entered = entered_at is not None and time.monotonic() - entered_at <= 120
+        if pin_already_entered:
+            steps.append({"step": "input_pin", "ok": True, "already_entered": True})
+        else:
+            pin_result = input_login_pin(uid)
+            steps.append({"step": "input_pin", "ok": True, "digits_tapped": pin_result["digits_tapped"]})
 
         current_step = "tap_next"
         tap_result = login_tap(uid)
@@ -370,8 +375,26 @@ def login_bkash(req: RunRequest):
 
 @app.post("/login-bkash/{uid}")
 def login_bkash_flow(uid: int):
-    """Run the guarded full bKash PIN login flow for one Android profile."""
-    return _login_bkash_workflow(uid)
+    """Run login and return only the success boolean."""
+    try:
+        return bool(_login_bkash_workflow(uid).get("ok"))
+    except HTTPException:
+        return False
+    except Exception:
+        return False
+
+
+@app.post("/debug/bkash-login/{uid}")
+def debug_bkash_login_flow(uid: int):
+    """Run the same login flow and return detailed, secret-free step results."""
+    try:
+        return _login_bkash_workflow(uid)
+    except HTTPException as exc:
+        if isinstance(exc.detail, dict) and "steps" in exc.detail:
+            return {"ok": False, "uid": uid, **exc.detail}
+        return {"ok": False, "uid": uid, "error": str(exc.detail)}
+    except Exception:
+        return {"ok": False, "uid": uid, "error": "Unexpected internal error; check service logs"}
 
 
 @app.get("/run-bkash/{uid}")

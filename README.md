@@ -14,7 +14,7 @@ chmod 600 .env
 nano .env
 ```
 
-Set `BKASH_PIN` in `.env` locally. Do not commit or share `.env`. The PIN route only taps digits after it verifies the registered bKash login PIN screen; it does not press the login/confirmation button.
+Set `BKASH_PIN` in `.env` locally. Do not commit or share `.env`. The service only uses the PIN after it verifies the registered bKash PIN page, and never returns or logs the PIN value.
 
 Confirm the phone is reachable and root is available through `su` (the phone may reject `adb root`):
 
@@ -38,9 +38,17 @@ Run the complete guarded flow with one UID (the PIN is loaded from the VPS `.env
 curl -X POST http://127.0.0.1:9980/login-bkash/10
 ```
 
-This launches bKash, waits for either the verified registered PIN page or an already signed-in Home page, enters the configured five-digit PIN only on the verified PIN page, taps the uniquely identified Next button, and waits for `Home-Page`. The detailed debug response includes step status and page names only. If bKash requests an OTP or shows another unexpected page, the flow stops without attempting that step.
+The full flow wakes the display, sends Android Home, and confirms the launcher before opening bKash for the requested UID. After launch it waits 10 seconds, then checks page state every 3 seconds for up to 60 seconds. It enters the configured five-digit PIN only on the verified PIN page and taps the uniquely identified Next button. After the tap it waits 10 seconds and checks page state every 3 seconds for up to 60 seconds to confirm `Home-Page`. If the expected page is not confirmed, it restarts the flow once, beginning again from a confirmed Android Home screen. A retry enters the PIN only if the registered PIN page is detected again. OTP pages stop the flow without OTP automation.
 
-Every bKash launch checks Android's power state first. If the screen is asleep, the service sends a wake event and verifies the screen is awake before launching the app. Launch responses include `screen_awake` and `screen_woken`; the service does not unlock the phone.
+The standalone launch endpoints also check Android's power state and wake the display if needed. They do not unlock the phone. Full-flow debug results include the Home confirmation, poll counts, attempt number, and detected page names.
+
+For a local USB test from the project directory, run:
+
+```powershell
+python .\scripts\local_login_flow.py --uid 10
+```
+
+The local script uses `C:\tools\platform-tools\adb.exe` by default. Override it with `--adb-path` if platform-tools is elsewhere. It reads `BKASH_PIN` from the project's local `.env`; it does not print the PIN.
 
 For the same flow with detailed, secret-free step results, use the debug endpoint instead:
 
@@ -50,7 +58,7 @@ curl -X POST http://127.0.0.1:9980/debug/bkash-login/10
 
 Use either endpoint for a run. If a recent run entered the PIN but failed before the Next tap, the debug flow reuses that in-memory state for up to 120 seconds rather than entering the PIN again.
 
-If a response fails at `tap_next` after `input_pin` succeeded, the PIN digits have already been entered. Retry only `POST /login-tap/{uid}` within 120 seconds and without restarting the service; do not rerun the full flow, which would enter the PIN again. The tap endpoint also verifies the registered PIN page and requires the unique Next target to be enabled.
+For manual step-by-step calls, the PIN digits are entered only on a verified registered PIN page. The PIN step caches the unique Next control from that same page, and `login-tap` taps the cached location after a short wait without a second hierarchy dump. Check the resulting page with `detect-page`.
 
 For manual step-by-step calls, run these on the VPS in another shell:
 
